@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Catch the Purple Square - Chill Edition</title>
+<link href="https://fonts.googleapis.com/css2?family=Comfortaa:wght@400;700&display=swap" rel="stylesheet">
+<style>
+html, body { margin:0; padding:0; overflow:hidden; font-family:'Comfortaa', sans-serif; background:#b3e0ff;}
+canvas { display:block; }
+#settingsUI {
+  position:absolute; top:0; left:0; width:100%; height:100%; display:none;
+  text-align:center; color:#a0f0ff; background:rgba(0,0,0,0.05); padding-top:50px;
+}
+#settingsUI input[type="number"], #settingsUI input[type="text"], #settingsUI input[type="range"] {
+  font-family:'Comfortaa'; font-size:16px; padding:5px; margin:5px 0;
+}
+#settingsUI button { font-family:'Comfortaa'; font-size:16px; padding:10px 20px; margin-top:20px; cursor:pointer; }
+</style>
+</head>
+<body>
+<canvas id="gameCanvas"></canvas>
+
+<audio id="catchSound" src="https://www.soundjay.com/button/sounds/button-16.mp3"></audio>
+<audio id="bonusSound" src="https://www.soundjay.com/button/sounds/button-09.mp3"></audio>
+
+<div id="settingsUI">
+  <h1>Settings</h1>
+  <div>
+    <label>Green Speed: <input type="range" id="greenSpeedInput" value="5" min="1" max="20"></label><br>
+    <label>Purple Speed: <input type="range" id="purpleSpeedInput" value="3" min="1" max="10" step="0.1"></label><br>
+    <label>Up Key: <input type="text" id="upKey" value="ArrowUp"></label><br>
+    <label>Down Key: <input type="text" id="downKey" value="ArrowDown"></label><br>
+    <label>Left Key: <input type="text" id="leftKey" value="ArrowLeft"></label><br>
+    <label>Right Key: <input type="text" id="rightKey" value="ArrowRight"></label><br>
+    <label>Show Trails: <input type="checkbox" id="trailToggle" checked></label><br>
+    <label>Show Particles: <input type="checkbox" id="particleToggle" checked></label><br>
+    <button id="saveSettings">Save Settings</button>
+    <button id="backFromSettings">Back to Menu</button>
+    <p>Press M to return to Menu</p>
+  </div>
+</div>
+
+<script>
+const canvas=document.getElementById("gameCanvas");
+const ctx=canvas.getContext("2d");
+function resizeCanvas(){ canvas.width=window.innerWidth; canvas.height=window.innerHeight; }
+window.addEventListener('resize',resizeCanvas);
+resizeCanvas();
+
+// --- STATE ---
+let screen="menu"; // menu, settings, leaderboard, game
+let green={x:100,y:100,size:30,speed:5};
+let purple={x:400,y:300,size:30,dx:3,dy:3,color:"purple"};
+let score=0,purpleScore=0,bonus=0,time=5;
+let keys={},gameRunning=false;
+let greenTrail=[],purpleTrail=[],bonusPopups=[];
+let particles=[],showParticles=true,showTrails=true;
+let movedSinceLastCatch=false;
+let mouseX=0, mouseY=0;
+
+// --- CONTROLS ---
+let controls={up:"ArrowUp",down:"ArrowDown",left:"ArrowLeft",right:"ArrowRight"};
+let purpleSpeed=3;
+
+// --- PARTICLES ---
+function initParticles(n){
+    particles=[];
+    for(let i=0;i<n;i++){
+        particles.push({x:Math.random()*canvas.width,y:Math.random()*canvas.height,radius:Math.random()*2+1,
+        dx:(Math.random()-0.5)*0.1,dy:(Math.random()-0.5)*0.1,sway:Math.random()*Math.PI*2});
+    }
+}
+initParticles(150);
+
+// --- INPUT ---
+document.addEventListener("keydown", e=>keys[e.key]=true);
+document.addEventListener("keyup", e=>keys[e.key]=false);
+canvas.addEventListener("mousemove", e=>{ mouseX=e.clientX; mouseY=e.clientY; });
+
+// --- MUSIC ---
+const musicPlaylist=[
+"https://files.freemusicarchive.org/storage-freemusicarchive-org/music/no_curator/Chris_Zabriskie/Preludes/Chris_Zabriskie_-_Preludes_-_05.mp3",
+"https://files.freemusicarchive.org/storage-freemusicarchive-org/music/no_curator/Chris_Zabriskie/Preludes/Chris_Zabriskie_-_Preludes_-_02.mp3",
+"https://files.freemusicarchive.org/storage-freemusicarchive-org/music/no_curator/Chris_Zabriskie/Preludes/Chris_Zabriskie_-_Preludes_-_08.mp3"];
+let music=new Audio(); music.volume=0.25; let musicStarted=false;
+canvas.addEventListener("click",()=>{if(!musicStarted){playRandomMusic();musicStarted=true;}});
+function playRandomMusic(){ let track=musicPlaylist[Math.floor(Math.random()*musicPlaylist.length)]; music.src=track; music.play(); music.onended=playRandomMusic;}
+
+// --- MOVE GREEN ---
+function moveGreen(){let moved=false;
+if(keys[controls.up]){green.y-=green.speed;moved=true;}
+if(keys[controls.down]){green.y+=green.speed;moved=true;}
+if(keys[controls.left]){green.x-=green.speed;moved=true;}
+if(keys[controls.right]){green.x+=green.speed;moved=true;}
+green.x=Math.max(0,Math.min(canvas.width-green.size,green.x));
+green.y=Math.max(0,Math.min(canvas.height-green.size,green.y));
+if(moved) movedSinceLastCatch=true;}
+
+// --- MOVE PURPLE ---
+function movePurple(){
+    purple.x+=purple.dx; purple.y+=purple.dy;
+    if(purple.x<0||purple.x+purple.size>canvas.width) {purple.dx*=-1; purple.dx+=(Math.random()-0.5);}
+    if(purple.y<0||purple.y+purple.size>canvas.height) {purple.dy*=-1; purple.dy+=(Math.random()-0.5);}
+}
+
+// --- BONUS POPUPS ---
+function addBonusPopup(text,x,y){ bonusPopups.push({text,x,y,alpha:1}); }
+function drawBonusPopups(){
+    for(let p of bonusPopups){
+        ctx.fillStyle=`rgba(255,255,150,${p.alpha})`; ctx.font="20px Comfortaa";
+        ctx.fillText(p.text,p.x,p.y); p.y-=0.5; p.alpha-=0.02;
+    }
+    bonusPopups = bonusPopups.filter(p=>p.alpha>0);
+}
+
+// --- CHECK CATCH ---
+function checkCatch(){
+    if(green.x<purple.x+purple.size && green.x+green.size>purple.x &&
+       green.y<purple.y+purple.size && green.y+green.size>purple.y){
+        if(movedSinceLastCatch){
+            bonus++; score += (bonus>=10?2:1);
+            addBonusPopup("+"+(bonus>=10?2:1),green.x+green.size/2,green.y);
+            if(bonus%10===0) document.getElementById("bonusSound").play();
+            purple.dx += (purple.dx>0?0.3:-0.3); purple.dy += (purple.dy>0?0.3:-0.3);
+            purple.color = `hsl(${Math.random()*360},50%,50%)`;
+            document.getElementById("catchSound").play();
+        }
+        time=5;
+        purple.x=Math.random()*(canvas.width-purple.size);
+        purple.y=Math.random()*(canvas.height-purple.size);
+        movedSinceLastCatch=false;
+    }
+}
+
+// --- TIMER ---
+setInterval(()=>{ if(gameRunning) {time--; if(time<=0){purpleScore++;time=5;purple.x=Math.random()*(canvas.width-purple.size);purple.y=Math.random()*(canvas.height-purple.size);}}},1000);
+
+// --- PARTICLES & TRAILS ---
+function drawParticles(){if(!showParticles) return;
+for(let p of particles){
+    ctx.fillStyle="rgba(255,255,255,0.15)";
+    ctx.beginPath(); ctx.arc(p.x,p.y,p.radius,0,Math.PI*2); ctx.fill();
+    p.sway += 0.01; p.x += p.dx + Math.sin(p.sway)*0.05; p.y += p.dy + Math.cos(p.sway)*0.05;
+    if(p.x<0||p.x>canvas.width) p.dx*=-1;
+    if(p.y<0||p.y>canvas.height) p.dy*=-1;
+}}
+function drawTrails(){if(!showTrails) return;
+greenTrail.push({x:green.x, y:green.y, alpha:0.5});
+purpleTrail.push({x:purple.x, y:purple.y, alpha:0.5});
+for(let t of greenTrail){ ctx.fillStyle=`rgba(0,255,255,${t.alpha})`; ctx.fillRect(t.x,t.y,green.size,green.size); t.alpha-=0.02;}
+for(let t of purpleTrail){ ctx.fillStyle=`rgba(${purple.color==='purple'?128:Math.random()*255},0,128,${t.alpha})`; ctx.fillRect(t.x,t.y,purple.size,purple.size); t.alpha-=0.02;}
+greenTrail=greenTrail.filter(t=>t.alpha>0);
+purpleTrail=purpleTrail.filter(t=>t.alpha>0);
+}
+
+// --- SAVE LEADERBOARD ---
+function saveLeaderboard(){
+    let data = JSON.parse(localStorage.getItem("leaderboard")||"[]");
+    data.push(score);
+    data.sort((a,b)=>b-a);
+    data = data.slice(0,5);
+    localStorage.setItem("leaderboard",JSON.stringify(data));
+}
+
+// --- DRAW LEADERBOARD ---
+function drawLeaderboard(){
+    ctx.fillStyle="#000000"; ctx.fillRect(0,0,canvas.width,canvas.height);
+    ctx.fillStyle="#e0f7ff"; ctx.font="40px Comfortaa"; ctx.textAlign="center";
+    ctx.fillText("Leaderboard",canvas.width/2,100);
+    let data = JSON.parse(localStorage.getItem("leaderboard")||"[]");
+    data.forEach((s,i)=>{ ctx.fillText(`${i+1}: ${s}`,canvas.width/2,160+i*50); });
+    ctx.font="25px Comfortaa"; ctx.fillText("Click anywhere to return to menu",canvas.width/2,canvas.height-60);
+}
+
+// --- START GAME ---
+function startGame(){ screen="game"; gameRunning=true; score=0; purpleScore=0; bonus=0; time=5;
+    green={x:100,y:100,size:30,speed:green.speed};
+    purple={x:Math.random()*canvas.width,y:Math.random()*canvas.height,size:30,dx:purpleSpeed,dy:purpleSpeed,color:"purple"};
+}
+
+// --- DRAW MENU ---
+function drawMenu(){
+    ctx.fillStyle="#b3e0ff"; ctx.fillRect(0,0,canvas.width,canvas.height);
+    drawParticles();
+    ctx.fillStyle="#000000"; ctx.font="50px Comfortaa"; ctx.textAlign="center";
+    ctx.fillText("Catch The Purple Square",canvas.width/2,100);
+    ctx.font="30px Comfortaa";
+    const buttons=[
+        {text:"Start",x:canvas.width/2-100,y:200,width:200,height:50,action:startGame},
+        {text:"Settings",x:canvas.width/2-100,y:300,width:200,height:50,action:()=>{document.getElementById("settingsUI").style.display="block"; screen="settings";}},
+        {text:"Leaderboard",x:canvas.width/2-100,y:400,width:200,height:50,action:()=>{saveLeaderboard(); screen="leaderboard";}},
+    ];
+    buttons.forEach(b=>{
+        ctx.fillStyle=(mouseX>b.x&&mouseX<b.x+b.width&&mouseY>b.y&&mouseY<b.y+b.height)?"rgba(255,255,255,0.25)":"rgba(255,255,255,0.15)";
+        ctx.fillRect(b.x,b.y,b.width,b.height,10);
+        ctx.fillStyle="#000000"; ctx.fillText(b.text,b.x+b.width/2,b.y+b.height/1.7);
+    });
+    ctx.fillStyle="#000000"; ctx.font="20px Comfortaa"; ctx.textAlign="left";
+    ctx.fillText("By Rudy made with GPT",20,canvas.height-30);
+}
+
+// --- DRAW GAME ---
+function drawGame(){
+    let gradient=ctx.createLinearGradient(0,0,0,canvas.height);
+    gradient.addColorStop(0,"rgba(204,231,255,0.7)");
+    gradient.addColorStop(1,"rgba(153,214,255,0.7)");
+    ctx.fillStyle=gradient; ctx.fillRect(0,0,canvas.width,canvas.height);
+
+    drawParticles(); drawTrails(); drawBonusPopups();
+
+    ctx.fillStyle="deepskyblue"; ctx.fillRect(green.x,green.y,green.size,green.size);
+    ctx.fillStyle=purple.color; ctx.fillRect(purple.x,purple.y,purple.size,purple.size);
+
+    // HUD
+    ctx.fillStyle="rgba(0,0,0,0.25)"; ctx.fillRect(10,10,280,90);
+    ctx.fillStyle="#a0f0ff"; ctx.font="20px Comfortaa"; ctx.textAlign="left"; ctx.shadowColor="rgba(0,0,0,0.3)"; ctx.shadowBlur=4;
+    ctx.fillText(`Score:${score}`,20,35);
+    ctx.fillText(`Purple:${purpleScore}`,20,60);
+    ctx.fillText(`Bonus:${bonus} Time:${time}`,20,85);
+    ctx.shadowBlur=0;
+
+    // Back to Menu Button
+    const bx=20,by=canvas.height-60,bw=150,bh=40;
+    ctx.fillStyle=(mouseX>bx && mouseX<bx+bw && mouseY>by && mouseY<by+bh)? "rgba(255,255,255,0.25)":"rgba(255,255,255,0.15)";
+    ctx.fillRect(bx,by,bw,bh,10);
+    ctx.fillStyle="#e0f7ff"; ctx.textAlign="center"; ctx.fillText("Back to Menu",bx+bw/2,by+bh/1.7);
+}
+
+// --- LOOP ---
+function loop(){
+    if(screen==="game"){ moveGreen(); movePurple(); checkCatch(); drawGame(); }
+    else if(screen==="menu") drawMenu();
+    else if(screen==="leaderboard") drawLeaderboard();
+    requestAnimationFrame(loop);
+}
+loop();
+
+// --- CLICK HANDLING ---
+canvas.addEventListener("click", e=>{
+    if(screen==="menu"){
+        const buttons=[
+            {x:canvas.width/2-100,y:200,width:200,height:50,action:startGame},
+            {x:canvas.width/2-100,y:300,width:200,height:50,action:()=>{document.getElementById("settingsUI").style.display="block"; screen="settings";}},
+            {x:canvas.width/2-100,y:400,width:200,height:50,action:()=>{saveLeaderboard(); screen="leaderboard";}},
+        ];
+        buttons.forEach(b=>{ if(e.clientX>b.x&&e.clientX<b.x+b.width&&e.clientY>b.y&&e.clientY<b.y+b.height){ b.action(); } });
+    }
+    if(screen==="game"){
+        const bx=20,by=canvas.height-60,bw=150,bh=40;
+        if(e.clientX>bx&&e.clientX<bx+bw&&e.clientY>by&&e.clientY<by+bh){ screen="menu"; gameRunning=false; saveLeaderboard(); }
+    }
+    if(screen==="leaderboard"){ screen="menu"; }
+});
+
+// --- SETTINGS BACK BUTTON ---
+document.getElementById("backFromSettings").addEventListener("click", ()=>{
+    document.getElementById("settingsUI").style.display="none";
+    screen="menu";
+});
+// --- PRESS M TO CLOSE SETTINGS ---
+document.addEventListener("keydown", e=>{
+    if(e.key.toLowerCase()==="m" && screen==="settings"){
+        document.getElementById("settingsUI").style.display="none";
+        screen="menu";
+    }
+});
+</script>
+</body>
+</html>
